@@ -551,6 +551,9 @@ async function main(): Promise<void> {
       await prepareCredentials(destination);
       const pairedFile = pairedPath(statePath, api.apiBaseUrl);
       await outsideBuildOnDisk(pairedFile, directory);
+      // Checked before a pairing code is spent: a local refusal must leave it usable.
+      const release = await prepareRelease(input, { splitMedia: true });
+      if (metadata.thumbnail) await readCover(metadata.thumbnail);
       // A paired sign-in wins over the account login, which --pair never reads.
       const login =
         (await pairedLogin(
@@ -559,7 +562,6 @@ async function main(): Promise<void> {
           pairingCode,
           client as AgentClient,
         )) ?? (await readAccount(accountPath(api.apiBaseUrl), api.apiBaseUrl));
-      const release = await prepareRelease(input, { splitMedia: true });
       const result = await api.publish({
         ...input,
         prepared: release,
@@ -734,6 +736,12 @@ async function main(): Promise<void> {
           if (!unknownToken(error)) throw error;
         }
       if (current?.status !== "active") {
+        // Checked before the code is spent, as the release below checks them.
+        await prepareRelease(input, {
+          splitMedia: true,
+          knownMedia: new Set(handle.media ?? []),
+        });
+        if (metadata.thumbnail) await readCover(metadata.thumbnail);
         const connection = await api.pairedConnect({
           projectId: handle.project_id,
           pairingCode,

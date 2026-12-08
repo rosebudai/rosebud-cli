@@ -528,3 +528,47 @@ test("a folder that already holds .rosebud state is still refused, not given a n
   }
   assert.deepEqual(api.requests, []);
 });
+
+test("a folder the CLI refuses locally leaves the code unspent", async (t) => {
+  const root = await workspace(t);
+  const api = await rosebud(t);
+  await mkdir(join(root, "game", ".git"));
+  await writeFile(join(root, "game", ".git", "HEAD"), "ref: main");
+  api.codes.set(code("k"), null);
+  api.codes.set(code("l"), gameId);
+  for (const args of [
+    ["publish", "--directory", ".", "--pair", code("k")],
+    ["update", "--directory", ".", "--project", gameId, "--pair", code("l")],
+    [
+      "publish",
+      "--directory",
+      "dist",
+      "--thumbnail",
+      "missing.png",
+      "--pair",
+      code("k"),
+    ],
+  ]) {
+    if (args.includes("dist")) {
+      await mkdir(join(root, "game", "dist"), { recursive: true });
+      await writeFile(
+        join(root, "game", "dist", "index.html"),
+        "<h1>Moss</h1>",
+      );
+    }
+    const refused = await cli(root, api, "game", args);
+    assert.equal(refused.code, 2, JSON.stringify(refused.error));
+    assert.equal(refused.error.outcome, "not_sent");
+  }
+  assert.deepEqual(api.requests, []);
+  assert.equal(api.codes.size, 2);
+  // The same code then works from the game's clean build folder.
+  const published = await cli(root, api, "game", [
+    "publish",
+    "--directory",
+    "dist",
+    "--pair",
+    code("k"),
+  ]);
+  assert.equal(published.code, 0, JSON.stringify(published.error));
+});
