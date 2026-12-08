@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
+- `--pair <code>` on `publish`, and on `update` with `--project`, uses a one-time code from the Rosebud connector's `start_pairing` instead of an approval link. The game goes to the account that asked for the code. `publish --pair` makes a sign-in that can only publish games, and `update --pair` connects to that one game. Both are saved for this state file only, and win over `rosebud login` there, which stays as it was. A rerun after a failed publish reuses the sign-in without the spent code. An expired or used code fails with `invalid_code` and saves nothing.
+- `--directory .` works: when the default `.rosebud/` would sit inside the folder being uploaded or pulled into, its state is kept with the credentials, and commands run from the same folder find it. A folder that already holds `.rosebud/project.json` is still refused with `state_in_build`.
 - `--help` says to pass `--input asset_type=sprite` for an image that sits on top of a scene, on models that list `asset_type`; their default type keeps a solid background. The README's asset example uses `rosebud-image`.
 
 ## 0.2.0

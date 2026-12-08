@@ -31,7 +31,18 @@ rosebud publish --directory ./dist \
 rosebud connect
 ```
 
-No build step? Copy the files your game needs (`index.html` and everything it loads) into a folder such as `./dist` and publish that, not the project root: the CLI keeps its state in `.rosebud/` there, and hidden files can't be uploaded.
+No build step? Publish the folder that holds `index.html` from inside it with `--directory .`. The CLI then keeps that folder's state with its credentials instead of in `.rosebud/`, and later commands run from the same folder find it. Hidden files can't be uploaded, so the folder must hold only the game: a project root with `.git` or source files is refused.
+
+## Pair with the Rosebud connector
+
+An agent that already uses the Rosebud connector (in Claude Code or Codex, for example) doesn't need `rosebud login`. It calls the connector's `start_pairing` tool and runs the command it returns, in the folder that holds `index.html`:
+
+```sh
+npx -y @rosebudai/cli@latest publish --directory . --pair rbp_...
+npx -y @rosebudai/cli@latest update --directory . --project <game_id> --pair rbp_...
+```
+
+The code works once, for five minutes, and the game goes to the account that asked for it. `publish --pair` makes a sign-in that can only publish games; `update --pair` connects to that one game. Both are saved for this folder only: `rosebud login` and `rosebud whoami` are untouched, and another folder doesn't use them. Later updates from the same folder need no code. A rerun after a failed publish reuses the sign-in, since the code is already spent. If the code has expired or was used, ask the connector for a new one. Both show in Rosebud under Connected agents, where the person can revoke them.
 
 For the supplied sample, use `--directory ./examples/signal-garden`. For an existing archive, use `--zip ./game.zip`. Add `--thumbnail ./cover.png` to supply a gameplay screenshot; omitting it keeps the existing placeholder.
 
@@ -186,6 +197,8 @@ The login is stored with the other credentials, separate from project connection
 | Command                                                           | Result                                                                      |
 | ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | `rosebud publish --directory ./dist`                              | Creates a new game and saves its project handle.                            |
+| `rosebud publish --directory . --pair <code>`                     | Publishes to the account that asked the connector for the code.             |
+| `rosebud update --directory . --project <id> --pair <code>`       | Connects to that game with the code, then releases the folder.              |
 | `rosebud connect`                                                 | Requests owner approval for the saved project.                              |
 | `rosebud connect --project <id>`                                  | Requests a new connection to an existing game.                              |
 | `rosebud status`                                                  | Reports pending, active, revoked or expired access and content versions.    |
