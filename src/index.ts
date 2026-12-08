@@ -166,6 +166,33 @@ export interface LoginOptions {
   name?: string;
   signal?: AbortSignal;
 }
+/** A sign-in approved by a pairing code; it can only publish games. */
+export interface PairedLoginOptions {
+  pairingCode: string;
+  client?: AgentClient;
+  signal?: AbortSignal;
+}
+export interface PairedLoginResult {
+  login_id: string;
+  token: string;
+  status: "active";
+  expires_at: string | null;
+  scopes: string[];
+}
+/** A connection to one game, approved by a pairing code made for that game. */
+export interface PairedConnectionOptions {
+  projectId: string;
+  pairingCode: string;
+  client?: AgentClient;
+  signal?: AbortSignal;
+}
+export interface PairedConnectionResult {
+  project_id: string;
+  connection_id: string;
+  agent_token: string;
+  status: "active";
+  expires_at: string;
+}
 export interface LoginResult {
   login_id: string;
   token: string;
@@ -301,6 +328,14 @@ function validateToken(token: string): void {
     throw inputError(
       "agent_token",
       "Use the private agent credential returned by connect.",
+    );
+}
+/** A pairing code from the Rosebud connector's start_pairing. */
+export function validatePairingCode(code: string): void {
+  if (!/^rbp_[A-Za-z0-9_-]{32}$/.test(code))
+    throw inputError(
+      "pairing_code",
+      "Use the --pair code exactly as the Rosebud connector's start_pairing returned it.",
     );
 }
 function validateAccountToken(token: string): void {
@@ -791,6 +826,33 @@ export class Rosebud {
     return body as unknown as ConnectionResult;
   }
 
+  /** Connect to one game with a pairing code: active at once, no approval link. */
+  async pairedConnect(
+    options: PairedConnectionOptions,
+  ): Promise<PairedConnectionResult> {
+    const path = projectPath(options.projectId);
+    validatePairingCode(options.pairingCode);
+    const body = await this.request(
+      `${path}/connect/`,
+      "POST",
+      JSON.stringify({
+        client: options.client ?? "unknown",
+        pairing_code: options.pairingCode,
+      }),
+      undefined,
+      options.signal,
+    );
+    if (
+      body.project_id !== options.projectId.toLowerCase() ||
+      typeof body.agent_token !== "string" ||
+      !/^[A-Za-z0-9_-]{43}$/.test(body.agent_token) ||
+      body.status !== "active" ||
+      typeof body.expires_at !== "string"
+    )
+      unexpected();
+    return body as unknown as PairedConnectionResult;
+  }
+
   async status(options: AgentAuthorization): Promise<ConnectionStatus> {
     validateToken(options.agentToken);
     const body = await this.request(
@@ -949,6 +1011,33 @@ export class Rosebud {
     )
       unexpected();
     return body as unknown as LoginResult;
+  }
+
+  /**
+   * Sign in with a pairing code: approved at once on the account that made the
+   * code, holding only games:write, which is all Rosebud lets a code grant.
+   */
+  async pairedLogin(options: PairedLoginOptions): Promise<PairedLoginResult> {
+    validatePairingCode(options.pairingCode);
+    const body = await this.request(
+      "/api/v1/agent-logins/",
+      "POST",
+      JSON.stringify({
+        client: options.client ?? "unknown",
+        scopes: ["games:write"],
+        pairing_code: options.pairingCode,
+      }),
+      undefined,
+      options.signal,
+    );
+    if (
+      typeof body.login_id !== "string" ||
+      typeof body.token !== "string" ||
+      !/^rbk_[A-Za-z0-9_-]{43}$/.test(body.token) ||
+      body.status !== "active"
+    )
+      unexpected();
+    return body as unknown as PairedLoginResult;
   }
 
   async loginStatus(options: AccountAuthorization): Promise<LoginStatus> {

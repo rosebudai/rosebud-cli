@@ -13,6 +13,7 @@ import {
   RosebudError,
   publishedToAccount,
   readCover,
+  validatePairingCode,
 } from "./index.js";
 import type {
   AdoptionContext,
@@ -30,13 +31,16 @@ import {
   accountPath,
   assetRequestPath,
   credentialPath,
+  folderStatePath,
   outsideBuildOnDisk,
+  pairedPath,
   prepareCredentials,
   readState,
   releaseLocks,
   removeState,
   saveState,
   withStateLock,
+  withinOnDisk,
 } from "./state.js";
 import type {
   AccountCredentials,
@@ -56,6 +60,8 @@ const defaultApiBaseUrl = "https://api.rosebud.ai";
 const help = `Rosebud CLI — publish and update browser-ready games
 
   rosebud publish --directory ./dist --title <title> --description <text>
+  rosebud publish --directory . --pair <code>
+  rosebud update --directory . --project <id> --pair <code>
   rosebud connect [--project <id>] [--agent-client codex]
   rosebud status
   rosebud pull --directory ./game [--force]
@@ -75,7 +81,10 @@ no claim or connect step. Without a login, unclaimed games expire after one
 hour and are permanently deleted. The result includes claim_expires_at; claim before
 then to keep the same link. After expiry, upload your local build with a fresh
 --state file to create a new game and link. The old game cannot be recovered.
-connect returns a PRIVATE sign-in
+--pair <code> on publish, or on update with --project, uses a one-time code from the
+Rosebud connector's start_pairing instead: no approval link, and the game goes to the
+account that asked for the code. The sign-in it makes can only publish, belongs to this
+state file and leaves rosebud login untouched. connect returns a PRIVATE sign-in
 link; the human must approve before update works. status checks approval without
 silently accepting remote edits. After reconciling a conflict, explicitly pass
 --expected-version <version from status> to update.
@@ -115,7 +124,8 @@ the identical command: it resumes the same job instead of paying again. Once a
 create finishes, the same command makes a new asset.
 
 Credentials live separately under ~/.config/rosebud/credentials (mode 0600).
-Keep .rosebud/ out of Git and keep state outside your build output.
+Keep .rosebud/ out of Git and keep state outside your build output. Uploading the
+working folder itself (--directory .) keeps its state with the credentials instead.
 JSON goes to stdout; errors to stderr. Exit 2 input, 3 HTTP rejection, 4 unknown outcome,
 130 or 143 stopped by SIGINT or SIGTERM. Big uploads and pulls can take minutes.
 `;
@@ -140,6 +150,7 @@ const strings = [
   "out",
   "category",
   "query",
+  "pair",
 ];
 const projectCommands = [
   "publish",
@@ -200,6 +211,31 @@ async function sameFolder(a: string, b: string): Promise<boolean> {
     x.ino === y.ino &&
     // Some filesystems report no inode numbers; zero names no particular folder.
     x.ino !== 0n
+  );
+}
+/**
+ * The state file when --state isn't given: `.rosebud/project.json` in the working
+ * folder, unless that would sit inside the folder being uploaded or pulled into
+ * (`--directory .`, as the Rosebud connector's start_pairing command runs). Then
+ * the working folder's state lives with the credentials instead, and commands run
+ * there without --directory find it when no `.rosebud/project.json` exists.
+ */
+async function defaultState(directory: string | undefined): Promise<string> {
+  const local = resolve(".rosebud", "project.json");
+  const outside = folderStatePath(await canonical("."));
+  // A state already inside the folder is kept, and refused as before: switching
+  // would lose its game and could publish a second one.
+  if (directory !== undefined)
+    return (await withinOnDisk(local, directory)) && !(await exists(local))
+      ? outside
+      : local;
+  if (await exists(local)) return local;
+  return (await exists(outside)) ? outside : local;
+}
+async function exists(path: string): Promise<boolean> {
+  return lstat(path).then(
+    () => true,
+    () => false,
   );
 }
 /** An argument that can be pasted into a shell as one word. */
@@ -456,7 +492,18 @@ async function main(): Promise<void> {
     const v = value(key);
     if (v !== undefined) metadata[key] = v;
   }
-  const statePath = resolve(value("state") ?? ".rosebud/project.json");
+  const pairingCode = value("pair");
+  if (pairingCode !== undefined) {
+    if (!uploading)
+      throw inputError(
+        "usage",
+        "--pair works with publish, or with update and --project.",
+      );
+    validatePairingCode(pairingCode);
+  }
+  const given = value("state");
+  const statePath =
+    given !== undefined ? resolve(given) : await defaultState(directory);
   await outsideBuildOnDisk(statePath, directory);
 
   await withStateLock(statePath, async () => {
@@ -502,10 +549,16 @@ async function main(): Promise<void> {
       });
       await outsideBuildOnDisk(destination, directory);
       await prepareCredentials(destination);
-      const login = await readAccount(
-        accountPath(api.apiBaseUrl),
-        api.apiBaseUrl,
-      );
+      const pairedFile = pairedPath(statePath, api.apiBaseUrl);
+      await outsideBuildOnDisk(pairedFile, directory);
+      // A paired sign-in wins over the account login, which --pair never reads.
+      const login =
+        (await pairedLogin(
+          api,
+          pairedFile,
+          pairingCode,
+          client as AgentClient,
+        )) ?? (await readAccount(accountPath(api.apiBaseUrl), api.apiBaseUrl));
       const release = await prepareRelease(input, { splitMedia: true });
       const result = await api.publish({
         ...input,
@@ -562,12 +615,15 @@ async function main(): Promise<void> {
       });
       return;
     }
-    if (command === "connect" && !handle) {
+    const pairing = command === "update" && pairingCode !== undefined;
+    if ((command === "connect" || pairing) && !handle) {
       const projectId = value("project");
       if (!projectId)
         throw inputError(
           "project_required",
-          "Use --project with an existing claimed project ID, or publish a new game first.",
+          pairing
+            ? "Use --project with the game_id the pairing code was made for."
+            : "Use --project with an existing claimed project ID, or publish a new game first.",
         );
       handle = {
         version: 1,
@@ -667,6 +723,35 @@ async function main(): Promise<void> {
           : {}),
       });
       return;
+    }
+    if (pairing && pairingCode !== undefined) {
+      // A connection that still works is used as it is; the code is not spent.
+      let current: Awaited<ReturnType<typeof api.status>> | undefined;
+      if (credentials.agent_token)
+        try {
+          current = await status();
+        } catch (error) {
+          if (!unknownToken(error)) throw error;
+        }
+      if (current?.status !== "active") {
+        const connection = await api.pairedConnect({
+          projectId: handle.project_id,
+          pairingCode,
+          client: client as AgentClient,
+        });
+        credentials.agent_token = connection.agent_token;
+        delete credentials.approval_url;
+        delete credentials.claim_secret;
+        await saveState(path, credentials);
+        current = await status();
+      }
+      if (current.status === "active") {
+        if (!handle.content_version && current.content_version)
+          handle.content_version = current.content_version;
+        if (current.play_url) handle.play_url = current.play_url;
+        delete handle.claim_expires_at;
+        await saveState(statePath, handle);
+      }
     }
     if (!credentials.agent_token)
       throw inputError(
@@ -924,6 +1009,42 @@ async function readAccount(
       "The saved login does not belong to this API origin.",
     );
   return saved;
+}
+
+/**
+ * The sign-in this state's publishes use instead of the account login: the one an
+ * earlier --pair saved, while Rosebud still takes it, else a new one made with
+ * `code`. Undefined when there is neither, so the account login applies. A saved
+ * one Rosebud no longer takes is forgotten.
+ */
+async function pairedLogin(
+  api: Rosebud,
+  path: string,
+  code: string | undefined,
+  client: AgentClient,
+): Promise<AccountCredentials | undefined> {
+  const saved = await readAccount(path, api.apiBaseUrl);
+  if (saved) {
+    let current: LoginStatus | undefined;
+    try {
+      current = await api.loginStatus({ token: saved.token });
+    } catch (error) {
+      if (!unknownToken(error)) throw error;
+    }
+    if (current?.status === "active") return saved;
+    await removeState(path);
+  }
+  if (code === undefined) return undefined;
+  const login = await api.pairedLogin({ pairingCode: code, client });
+  const paired: AccountCredentials = {
+    version: 1,
+    api_base_url: api.apiBaseUrl,
+    login_id: login.login_id,
+    token: login.token,
+  };
+  await prepareCredentials(path);
+  await saveState(path, paired);
+  return paired;
 }
 
 /** A login's status, plus its private approval link while it waits for the person. */
@@ -1532,6 +1653,8 @@ function nextAction(
       return "Run the same command again; it declares the media in a new upload session.";
     case "sync_unavailable":
       return "This Rosebud server can't read files back or take file-by-file uploads yet.";
+    case "invalid_code":
+      return "This pairing code has expired or was already used. Ask the Rosebud connector for a new one (start_pairing) and run the new command.";
     case "key_expired":
       return `This login expired after 90 days without use. Run \`rosebud login\` and give the new approval_url to the person${rerunCreate}`;
     case "insufficient_scope":

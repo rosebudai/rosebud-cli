@@ -171,6 +171,21 @@ export function credentialPath(
 export function accountPath(apiBaseUrl: string): string {
   return credentialFile("account-", [apiBaseUrl]);
 }
+/**
+ * The sign-in `--pair` made for one state file. It never replaces the account
+ * login, and only this state's publishes use it.
+ */
+export function pairedPath(statePath: string, apiBaseUrl: string): string {
+  return credentialFile("paired-", [resolve(statePath), apiBaseUrl]);
+}
+/**
+ * Where a folder's state lives when its default place, `.rosebud/` in the working
+ * folder, would sit inside the folder being uploaded (`--directory .`). `folder` is
+ * the working folder as the disk resolves it.
+ */
+export function folderStatePath(folder: string): string {
+  return credentialFile("state-", [folder]);
+}
 export function assetRequestPath(
   apiBaseUrl: string,
   fingerprint: string,
